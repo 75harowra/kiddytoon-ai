@@ -1,7 +1,13 @@
-
 import json
+import math
 import subprocess
 from pathlib import Path
+from PIL import ImageDraw
+from cartoon import render_scene
+
+FPS = 24
+WIDTH = 1280
+HEIGHT = 720
 
 OUTPUT = Path("videos")
 OUTPUT.mkdir(exist_ok=True)
@@ -28,14 +34,162 @@ def run(command):
 
 def duration(path):
     result = subprocess.check_output([
-        "ffprobe",
-        "-v", "error",
+        "ffprobe", "-v", "error",
         "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
         str(path)
     ])
-
     return float(result.decode().strip())
+
+
+def animate(scene, speaker, t):
+
+    phase = t * 3
+
+    image = render_scene(scene, phase)
+
+    names = scene.get("characters", [])
+
+    names = [
+        n for n in names
+        if n in ["Benny", "Teddy", "Luna"]
+    ]
+
+    if not names:
+        names = ["Benny", "Teddy", "Luna"]
+
+    names = list(dict.fromkeys(names))[:3]
+
+    spacing = WIDTH // (len(names) + 1)
+
+    draw = ImageDraw.Draw(image)
+
+    for i, name in enumerate(names):
+
+        x = spacing * (i + 1)
+
+        y = 400 + int(
+            math.sin(phase + i) * 8
+        )
+
+        if name == speaker:
+
+            mouth = 4 + int(
+                abs(math.sin(t * 15)) * 12
+            )
+
+            draw.ellipse(
+                (
+                    x - 19,
+                    y + 7,
+                    x + 19,
+                    y + 7 + mouth
+                ),
+                fill="#59333D"
+            )
+
+            if mouth > 9:
+                draw.ellipse(
+                    (
+                        x - 9,
+                        y + mouth,
+                        x + 9,
+                        y + mouth + 4
+                    ),
+                    fill="#F58D9C"
+                )
+
+        if (t + i * 0.7) % 4 < 0.13:
+
+            for dx in [-33, 33]:
+
+                draw.ellipse(
+                    (
+                        x + dx - 17,
+                        y - 55,
+                        x + dx + 17,
+                        y - 15
+                    ),
+                    fill={
+                        "Benny": "#FFF8F0",
+                        "Teddy": "#B98455",
+                        "Luna": "#F4A340"
+                    }[name]
+                )
+
+                draw.line(
+                    (
+                        x + dx - 13,
+                        y - 35,
+                        x + dx + 13,
+                        y - 35
+                    ),
+                    fill="#60483E",
+                    width=4
+                )
+
+    return image
+
+
+def make_clip(scene, line, output):
+
+    audio = Path(line["audio"])
+    speaker = line.get("speaker", "Narrator")
+
+    seconds = duration(audio)
+
+    frames = max(
+        1, math.ceil(seconds * FPS)
+    )
+
+    command = [
+        "ffmpeg", "-y",
+        "-loglevel", "error",
+        "-f", "rawvideo",
+        "-pix_fmt", "rgb24",
+        "-s", f"{WIDTH}x{HEIGHT}",
+        "-r", str(FPS),
+        "-i", "pipe:0",
+        "-i", str(audio),
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "22",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-ar", "44100",
+        "-ac", "2",
+        "-b:a", "128k",
+        "-shortest",
+        str(output)
+    ]
+
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE
+    )
+
+    try:
+        for frame in range(frames):
+
+            image = animate(
+                scene,
+                speaker,
+                frame / FPS
+            )
+
+            process.stdin.write(
+                image.tobytes()
+            )
+
+    finally:
+        process.stdin.close()
+        result = process.wait()
+
+    if result != 0:
+        raise RuntimeError(
+            "Animation encoding failed"
+        )
 
 
 def concatenate(files, output):
@@ -60,42 +214,6 @@ def concatenate(files, output):
     ])
 
 
-def make_clip(image, audio, output):
-
-    seconds = duration(audio)
-
-    frames = max(
-        1, int(seconds * 24) + 1
-    )
-
-    animation = (
-        "scale=2560:1440,"
-        "zoompan="
-        "z='min(zoom+0.0004,1.08)':"
-        "x='iw/2-iw/zoom/2':"
-        "y='ih/2-ih/zoom/2':"
-        f"d={frames}:"
-        "s=1280x720:fps=24"
-    )
-
-    run([
-        "ffmpeg", "-y",
-        "-i", str(image),
-        "-i", str(audio),
-        "-vf", animation,
-        "-c:v", "libx264",
-        "-preset", "fast",
-        "-crf", "23",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-ar", "44100",
-        "-ac", "2",
-        "-b:a", "128k",
-        "-shortest",
-        str(output)
-    ])
-
-
 def create_episode():
 
     clips = []
@@ -104,31 +222,21 @@ def create_episode():
         manifest, start=1
     ):
 
-        scene = int(line["scene"])
+        scene_index = int(line["scene"]) - 1
 
-        image = Path(
-            f"images/scene_{scene:02d}.png"
-        )
-
-        audio = Path(line["audio"])
-
-        if not image.exists():
-            raise RuntimeError(
-                f"Missing image: {image}"
-            )
-
-        if not audio.exists():
-            raise RuntimeError(
-                f"Missing audio: {audio}"
-            )
+        scene = story["scenes"][scene_index]
 
         clip = TEMP / f"clip_{index:03d}.mp4"
 
-        make_clip(image, audio, clip)
+        make_clip(scene, line, clip)
 
         clips.append(clip)
 
-        print("SCENE CLIP READY:", index)
+        print(
+            "ANIMATED CLIP READY:",
+            index,
+            flush=True
+        )
 
     if not clips:
         raise RuntimeError("No clips created")
@@ -136,8 +244,6 @@ def create_episode():
     episode = OUTPUT / "episode.mp4"
 
     concatenate(clips, episode)
-
-    print("EPISODE READY:", episode)
 
     return episode
 
@@ -167,14 +273,12 @@ def create_short(episode, start, filename):
         ),
         "-c:v", "libx264",
         "-preset", "fast",
-        "-crf", "23",
+        "-crf", "22",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac",
         "-b:a", "128k",
         str(OUTPUT / filename)
     ])
-
-    print("SHORT READY:", filename)
 
 
 def main():
@@ -184,15 +288,11 @@ def main():
     total = duration(episode)
 
     create_short(
-        episode,
-        0,
-        "short_1.mp4"
+        episode, 0, "short_1.mp4"
     )
 
     create_short(
-        episode,
-        total / 2,
-        "short_2.mp4"
+        episode, total / 2, "short_2.mp4"
     )
 
     metadata = {
@@ -210,7 +310,7 @@ def main():
         encoding="utf-8"
     )
 
-    print("ALL CARTOON VIDEOS READY")
+    print("ALL ANIMATED VIDEOS READY")
 
 
 if __name__ == "__main__":
