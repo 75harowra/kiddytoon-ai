@@ -1,0 +1,25 @@
+
+{
+  "language": "en",
+  "audience": "3-8",
+  "characters": [
+    {
+      "name": "Benny",
+      "animal": "rabbit",
+      "color": "white",
+      "personality": "curious and adventurous"
+    },
+    {
+      "name": "Teddy",
+      "animal": "bear",
+      "color": "brown",
+      "personality": "kind and helpful"
+    },
+    {
+      "name": "Luna",
+      "animal": "cat",
+      "color": "orange",
+      "personality": "clever and curious"
+    }
+  ]
+}
