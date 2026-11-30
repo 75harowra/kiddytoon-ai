@@ -1,0 +1,46 @@
+
+name: KiddyToon Cinematic AI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kiddytoon-cinematic
+  cancel-in-progress: false
+
+jobs:
+  cinematic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Check cinematic code
+        run: python -m py_compile cinematic.py
+
+      - name: Generate cinematic video
+        env:
+          RUNWAYML_API_SECRET: ${{ secrets.RUNWAYML_API_SECRET }}
+        run: python cinematic.py
+
+      - name: Save cinematic video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KiddyToon-Cinematic
+          path: cinematic/
+          retention-days: 7
+          if-no-files-found: warn
