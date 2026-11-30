@@ -1,0 +1,33 @@
+
+{
+  "project": "KiddyToon AI",
+  "channel": "KiddyToon Adventures",
+  "language": "en",
+  "audience": "3-8",
+  "made_for_kids": true,
+  "monthly_budget_eur": 0,
+  "episode_duration_seconds": 240,
+  "short_duration_seconds": 45,
+  "episodes_per_day": 1,
+  "shorts_per_day": 2,
+  "resolution": {
+    "width": 1280,
+    "height": 720
+  },
+  "fps": 24,
+  "style": "colorful cartoon animation",
+  "voice": "en-US-AriaNeural",
+  "themes": [
+    "Friendship",
+    "Respecting parents",
+    "Kindness",
+    "Honesty",
+    "Learning numbers",
+    "Learning colors",
+    "Animals",
+    "Space adventures",
+    "Teamwork",
+    "Helping others"
+  ],
+  "auto_publish": false
+}
