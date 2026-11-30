@@ -1,0 +1,42 @@
+
+name: KiddyToon 3D Characters
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  characters:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+
+      - name: Create 3D characters
+        run: |
+          blender -b -t 4 \
+            --python-exit-code 1 \
+            --python characters3d.py
+
+      - name: Check generated files
+        run: |
+          test -s preview3d/characters.png
+          test -s preview3d/characters.blend
+          ls -lh preview3d/
+
+      - name: Save 3D characters
+        uses: actions/upload-artifact@v4
+        with:
+          name: KiddyToon-3D-Characters
+          path: preview3d/
+          retention-days: 7
+          if-no-files-found: error
