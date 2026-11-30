@@ -1,0 +1,38 @@
+
+name: KiddyToon 3D Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  blender-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender ffmpeg
+
+      - name: Check Blender
+        run: blender --version
+
+      - name: Test 3D rendering
+        run: |
+          mkdir -p test3d
+          blender -b -t 2 \
+            --python-expr "import bpy; s=bpy.context.scene; s.render.engine='CYCLES'; s.cycles.samples=8; s.render.resolution_x=640; s.render.resolution_y=360; s.render.resolution_percentage=100; s.render.filepath='test3d/test.png'; bpy.ops.render.render(write_still=True)"
+
+      - name: Save 3D test
+        uses: actions/upload-artifact@v4
+        with:
+          name: KiddyToon-3D-Test
+          path: test3d/
+          if-no-files-found: error
