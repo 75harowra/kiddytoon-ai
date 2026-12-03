@@ -7,20 +7,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 config = json.loads(
-    Path("config.json").read_text(
-        encoding="utf-8"
-    )
+    Path("config.json").read_text(encoding="utf-8")
 )
 
 characters = json.loads(
-    Path("characters.json").read_text(
-        encoding="utf-8"
-    )
+    Path("characters.json").read_text(encoding="utf-8")
 )
 
-api_key = os.getenv(
-    "GROQ_API_KEY", ""
-).strip()
+api_key = os.getenv("GROQ_API_KEY", "").strip()
 
 if not api_key:
     raise RuntimeError("Missing GROQ_API_KEY")
@@ -35,41 +29,76 @@ headers = {
 theme = random.choice(config["themes"])
 
 prompt = f"""
-Create an original English cartoon story
-for children aged 3 to 8.
+You are a professional cinematic screenwriter
+for TeenVerse AI.
 
-Channel: KiddyToon Adventures
+Create an original animated cinematic Short.
+
+Audience: Ages 12-16.
+Language: English.
 Theme: {theme}
-Characters: {json.dumps(characters)}
+Duration: 45 seconds.
+Format: Vertical 9:16.
+Style: Cinematic realistic 3D animation.
 
-Create 12 scenes with 400-500 spoken words.
-Use simple English and a happy ending.
-No violence or frightening content.
-Use only original characters.
+Characters:
+{json.dumps(characters)}
 
-Return valid JSON with this structure:
+REQUIREMENTS:
+
+- Exactly 9 scenes.
+- Each scene lasts 5 seconds.
+- Total spoken words: 75-90.
+- Powerful hook in the first scene.
+- Exciting action and mystery.
+- Natural character movement.
+- Consistent character faces and clothing.
+- Detailed cinematic environments.
+- Dynamic camera movements.
+- Dramatic lighting.
+- Unexpected ending or cliffhanger.
+- No graphic violence.
+- Original characters and story.
+- No copyrighted franchises.
+- No long introduction.
+
+Every scene must describe character movement,
+environment, camera movement and lighting.
+
+Return valid JSON only:
 
 {{
-  "title": "Episode title",
-  "description": "Episode description",
+  "title": "Exciting short title",
+  "description": "YouTube description",
   "theme": "{theme}",
+  "duration": 45,
   "scenes": [
     {{
       "scene": 1,
-      "background": "forest",
-      "characters": ["Benny", "Teddy"],
-      "visual": "Scene description",
+      "duration": 5,
+      "background": "Environment",
+      "characters": ["Alex", "Maya"],
+      "visual": "Detailed cinematic visual description",
+      "action": "Natural character movement",
+      "camera": "Dynamic camera movement",
+      "lighting": "Cinematic lighting",
+      "sound_effects": "Environmental sound effects",
       "dialogue": [
         {{
-          "speaker": "Narrator",
-          "text": "Once upon a time..."
+          "speaker": "Alex",
+          "text": "Short exciting dialogue"
         }}
       ]
     }}
   ],
   "short_title": "Short title",
-  "short_script": "45 second narration",
-  "moral": "Educational message"
+  "short_script": "Complete spoken script",
+  "hashtags": [
+    "#TeenVerseAI",
+    "#Shorts",
+    "#Animation",
+    "#Adventure"
+  ]
 }}
 """
 
@@ -79,9 +108,7 @@ response = requests.get(
     timeout=30
 )
 
-if not response.ok:
-    print("GROQ ERROR:", response.text[:800])
-    response.raise_for_status()
+response.raise_for_status()
 
 available = [
     item["id"]
@@ -91,9 +118,9 @@ available = [
 
 preferred = [
     "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant",
-    "openai/gpt-oss-20b",
     "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "llama-3.1-8b-instant",
     "qwen/qwen3-32b"
 ]
 
@@ -103,10 +130,7 @@ models = [
 ]
 
 if not models:
-    raise RuntimeError(
-        "No compatible model found: "
-        + str(available)
-    )
+    raise RuntimeError("No compatible Groq model found")
 
 story = None
 
@@ -115,7 +139,6 @@ for model in models:
     print("TRYING MODEL:", model)
 
     try:
-
         response = requests.post(
             BASE + "/chat/completions",
             headers=headers,
@@ -125,9 +148,8 @@ for model in models:
                     {
                         "role": "system",
                         "content": (
-                            "Write safe educational "
-                            "children stories. "
-                            "Return valid JSON only."
+                            "You are a professional cinematic "
+                            "screenwriter. Return valid JSON only."
                         )
                     },
                     {
@@ -135,7 +157,7 @@ for model in models:
                         "content": prompt
                     }
                 ],
-                "temperature": 0.7,
+                "temperature": 0.8,
                 "max_completion_tokens": 6000,
                 "response_format": {
                     "type": "json_object"
@@ -144,13 +166,7 @@ for model in models:
             timeout=120
         )
 
-        if not response.ok:
-            print(
-                "MODEL ERROR:",
-                response.status_code,
-                response.text[:800]
-            )
-            continue
+        response.raise_for_status()
 
         content = response.json()[
             "choices"
@@ -158,7 +174,9 @@ for model in models:
 
         candidate = json.loads(content)
 
-        if not candidate.get("scenes"):
+        scenes = candidate.get("scenes", [])
+
+        if len(scenes) != 9:
             continue
 
         if not candidate.get("title"):
@@ -166,6 +184,45 @@ for model in models:
 
         if not candidate.get("description"):
             continue
+
+        allowed = {
+            c["name"] for c in characters["characters"]
+        }
+
+        valid = True
+        words = []
+
+        for index, scene in enumerate(scenes, 1):
+
+            scene["scene"] = index
+            scene["duration"] = 5
+
+            if not scene.get("visual"):
+                valid = False
+                break
+
+            if not set(scene.get("characters", [])).issubset(allowed):
+                valid = False
+                break
+
+            for line in scene.get("dialogue", []):
+
+                if line.get("speaker") not in allowed | {"Narrator"}:
+                    valid = False
+                    break
+
+                words.append(line.get("text", ""))
+
+        script = " ".join(words)
+
+        if not valid:
+            continue
+
+        if not 75 <= len(script.split()) <= 90:
+            continue
+
+        candidate["short_script"] = script
+        candidate["duration"] = 45
 
         story = candidate
 
@@ -187,6 +244,7 @@ story["episode_id"] = datetime.now(
 ).strftime("%Y%m%d-%H%M%S")
 
 story.setdefault("theme", theme)
+story.setdefault("short_title", story["title"])
 
 Path("episodes").mkdir(exist_ok=True)
 
@@ -199,6 +257,7 @@ Path("episodes/episode.json").write_text(
     encoding="utf-8"
 )
 
-print("SUCCESS: Story generated")
+print("SUCCESS: TeenVerse AI story generated")
 print("TITLE:", story["title"])
 print("SCENES:", len(story["scenes"]))
+print("TARGET DURATION: 45 seconds")
