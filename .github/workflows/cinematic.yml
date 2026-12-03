@@ -4,8 +4,8 @@ name: TeenVerse AI
 on:
   workflow_dispatch:
     inputs:
-      confirm_test:
-        description: "Approve one paid test ($0.15 estimated)"
+      confirm_video:
+        description: "Approve 45s video - estimated $1.35"
         required: true
         default: false
         type: boolean
@@ -19,12 +19,11 @@ concurrency:
 
 jobs:
   cinematic:
-    if: ${{ inputs.confirm_test == true }}
+    if: ${{ inputs.confirm_video == true }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 180
 
     steps:
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -33,7 +32,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Python dependencies
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install requests edge-tts
@@ -43,19 +42,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-dejavu-core
 
-      - name: Check Python files
+      - name: Validate Python files
         run: |
           python -m py_compile writer.py
           python -m py_compile voice.py
           python -m py_compile cinematic.py
           python -m py_compile video.py
 
-      - name: Check configuration
+      - name: Validate configuration
         run: |
           python -m json.tool config.json > /dev/null
           python -m json.tool characters.json > /dev/null
 
-      - name: Generate TeenVerse story
+      - name: Prevent accidental paid reruns
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" != "1" ]; then
+            echo "Paid reruns are disabled."
+            exit 1
+          fi
+
+      - name: Generate cinematic story
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: python writer.py
@@ -63,30 +69,55 @@ jobs:
       - name: Generate character voices
         run: python voice.py
 
-      - name: Generate cinematic test scene
+      - name: Validate dialogue duration
+        run: |
+          python - <<'PY'
+          import json
+          from collections import defaultdict
+
+          with open("audio/manifest.json") as f:
+              manifest = json.load(f)
+
+          totals = defaultdict(float)
+
+          for line in manifest:
+              totals[int(line["scene"])] += float(line["duration"])
+
+          for scene, seconds in totals.items():
+              if seconds > 7.2:
+                  raise RuntimeError(
+                      f"Scene {scene}: dialogue too long"
+                  )
+
+          print("Dialogue validation passed")
+          PY
+
+      - name: Generate 9 cinematic scenes
         env:
           WAVESPEED_API_KEY: ${{ secrets.WAVESPEED_API_KEY }}
           ALLOW_PAID_GENERATION: "true"
+          APPROVE_FULL_VIDEO: "true"
         run: python cinematic.py
 
-      - name: Assemble cinematic preview
+      - name: Assemble full cinematic video
         run: python video.py
 
       - name: Save TeenVerse video
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: TeenVerse-AI-Preview
+          name: TeenVerse-AI-Cinematic
           path: |
-            videos/test_preview.mp4
-            videos/details.json
+            videos/
             cinematic/
-            episodes/episode.json
-            audio/manifest.json
-          retention-days: 7
+            episodes/
+            audio/
+          retention-days: 14
           if-no-files-found: warn
 
-      - name: Test completed
+      - name: Production completed
         run: |
-          echo "TEENVERSE AI TEST COMPLETED"
+          echo "TEENVERSE AI VIDEO READY"
+          echo "Duration: 45 seconds"
+          echo "Estimated cost: 1.35 USD"
           echo "Automatic publishing disabled"
