@@ -1,25 +1,35 @@
 
 {
   "language": "en",
-  "audience": "3-8",
+  "audience": "12-16",
+  "style": "Cinematic realistic 3D animation",
   "characters": [
     {
-      "name": "Benny",
-      "animal": "rabbit",
-      "color": "white",
-      "personality": "curious and adventurous"
+      "name": "Alex",
+      "age": 16,
+      "role": "Team leader",
+      "appearance": "Brown hair, blue eyes, athletic build",
+      "outfit": "Black futuristic jacket, dark trousers, black boots",
+      "personality": "Brave, loyal and adventurous",
+      "voice": "en-US-GuyNeural"
     },
     {
-      "name": "Teddy",
-      "animal": "bear",
-      "color": "brown",
-      "personality": "kind and helpful"
+      "name": "Maya",
+      "age": 15,
+      "role": "Technology expert",
+      "appearance": "Long black hair, green eyes",
+      "outfit": "Purple futuristic jacket, black trousers, silver boots",
+      "personality": "Intelligent, creative and fearless",
+      "voice": "en-US-JennyNeural"
     },
     {
-      "name": "Luna",
-      "animal": "cat",
-      "color": "orange",
-      "personality": "clever and curious"
+      "name": "Kai",
+      "age": 16,
+      "role": "Explorer",
+      "appearance": "Short dark hair, brown eyes",
+      "outfit": "Dark blue jacket, grey trousers, black boots",
+      "personality": "Clever, energetic and resourceful",
+      "voice": "en-US-ChristopherNeural"
     }
   ]
 }
