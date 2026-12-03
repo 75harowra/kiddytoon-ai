@@ -1,6 +1,7 @@
 
 import asyncio
 import json
+import subprocess
 import edge_tts
 from pathlib import Path
 
@@ -10,31 +11,42 @@ story = json.loads(
     )
 )
 
+characters = json.loads(
+    Path("characters.json").read_text(
+        encoding="utf-8"
+    )
+)
+
 output = Path("audio")
 output.mkdir(exist_ok=True)
 
 VOICES = {
-    "Benny": {
-        "voice": "en-US-GuyNeural",
-        "pitch": "+25Hz",
-        "rate": "+5%"
-    },
-    "Teddy": {
-        "voice": "en-US-ChristopherNeural",
-        "pitch": "-5Hz",
-        "rate": "-10%"
-    },
-    "Luna": {
-        "voice": "en-US-JennyNeural",
-        "pitch": "+20Hz",
-        "rate": "+5%"
-    },
     "Narrator": {
         "voice": "en-US-AriaNeural",
-        "pitch": "+0Hz",
-        "rate": "-10%"
+        "pitch": "-5Hz",
+        "rate": "+0%"
     }
 }
+
+for character in characters["characters"]:
+    VOICES[character["name"]] = {
+        "voice": character["voice"],
+        "pitch": "+0Hz",
+        "rate": "+5%"
+    }
+
+
+def duration(path):
+    result = subprocess.check_output([
+        "ffprobe",
+        "-v", "error",
+        "-show_entries", "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(path)
+    ])
+
+    return float(result.decode().strip())
 
 
 async def generate_voice(text, speaker, path):
@@ -45,7 +57,11 @@ async def generate_voice(text, speaker, path):
     )
 
     for attempt in range(3):
+
         try:
+
+            path.unlink(missing_ok=True)
+
             communicate = edge_tts.Communicate(
                 text=text,
                 voice=settings["voice"],
@@ -55,13 +71,27 @@ async def generate_voice(text, speaker, path):
 
             await communicate.save(str(path))
 
-            if path.exists() and path.stat().st_size > 0:
-                print("SUCCESS:", path.name)
-                return
+            if not path.exists():
+                raise RuntimeError("Audio missing")
 
-            raise RuntimeError("Empty audio file")
+            if path.stat().st_size == 0:
+                raise RuntimeError("Empty audio")
 
-        except Exception:
+            seconds = duration(path)
+
+            print(
+                "VOICE READY:",
+                speaker,
+                path.name,
+                round(seconds, 2)
+            )
+
+            return seconds
+
+        except Exception as error:
+
+            print("VOICE ERROR:", str(error))
+
             if attempt == 2:
                 raise
 
@@ -71,10 +101,13 @@ async def generate_voice(text, speaker, path):
 async def main():
 
     manifest = []
+    total_duration = 0
 
     for scene_index, scene in enumerate(
         story["scenes"], start=1
     ):
+
+        scene_duration = 0
 
         for line_index, line in enumerate(
             scene.get("dialogue", []), start=1
@@ -98,27 +131,35 @@ async def main():
 
             path = output / filename
 
-            await generate_voice(
-                text, speaker, path
+            seconds = await generate_voice(
+                text,
+                speaker,
+                path
             )
+
+            scene_duration += seconds
+            total_duration += seconds
 
             manifest.append({
                 "scene": scene_index,
                 "speaker": speaker,
                 "text": text,
-                "audio": str(path)
+                "audio": str(path),
+                "duration": round(seconds, 3)
             })
 
-    short_script = story.get(
-        "short_script", ""
-    ).strip()
-
-    if short_script:
-        await generate_voice(
-            short_script,
-            "Narrator",
-            output / "short.mp3"
+        print(
+            "SCENE:",
+            scene_index,
+            "DIALOGUE DURATION:",
+            round(scene_duration, 2)
         )
+
+        if scene_duration > 5:
+            print(
+                "WARNING: Dialogue exceeds "
+                "scene duration"
+            )
 
     if not manifest:
         raise RuntimeError("No dialogue generated")
@@ -132,7 +173,12 @@ async def main():
         encoding="utf-8"
     )
 
-    print("ALL VOICES GENERATED")
+    print("ALL TEENVERSE VOICES READY")
+    print(
+        "TOTAL DIALOGUE:",
+        round(total_duration, 2),
+        "seconds"
+    )
 
 
 if __name__ == "__main__":
