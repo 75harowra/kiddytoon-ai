@@ -1,22 +1,30 @@
 
-name: KiddyToon Cinematic AI
+name: TeenVerse AI
 
 on:
   workflow_dispatch:
+    inputs:
+      confirm_test:
+        description: "Approve one paid test ($0.15 estimated)"
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: kiddytoon-cinematic
+  group: teenverse-production
   cancel-in-progress: false
 
 jobs:
   cinematic:
+    if: ${{ inputs.confirm_test == true }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -25,22 +33,60 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install dependencies
-        run: pip install requests
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests edge-tts
 
-      - name: Check cinematic code
-        run: python -m py_compile cinematic.py
+      - name: Install FFmpeg and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
 
-      - name: Generate cinematic video
+      - name: Check Python files
+        run: |
+          python -m py_compile writer.py
+          python -m py_compile voice.py
+          python -m py_compile cinematic.py
+          python -m py_compile video.py
+
+      - name: Check configuration
+        run: |
+          python -m json.tool config.json > /dev/null
+          python -m json.tool characters.json > /dev/null
+
+      - name: Generate TeenVerse story
         env:
-          RUNWAYML_API_SECRET: ${{ secrets.RUNWAYML_API_SECRET }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: python writer.py
+
+      - name: Generate character voices
+        run: python voice.py
+
+      - name: Generate cinematic test scene
+        env:
+          WAVESPEED_API_KEY: ${{ secrets.WAVESPEED_API_KEY }}
+          ALLOW_PAID_GENERATION: "true"
         run: python cinematic.py
 
-      - name: Save cinematic video
+      - name: Assemble cinematic preview
+        run: python video.py
+
+      - name: Save TeenVerse video
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: KiddyToon-Cinematic
-          path: cinematic/
+          name: TeenVerse-AI-Preview
+          path: |
+            videos/test_preview.mp4
+            videos/details.json
+            cinematic/
+            episodes/episode.json
+            audio/manifest.json
           retention-days: 7
           if-no-files-found: warn
+
+      - name: Test completed
+        run: |
+          echo "TEENVERSE AI TEST COMPLETED"
+          echo "Automatic publishing disabled"
