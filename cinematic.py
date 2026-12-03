@@ -1,125 +1,272 @@
 
 import os
+import json
 import time
 import requests
 from pathlib import Path
 
-API_KEY = os.getenv(
-    "RUNWAYML_API_SECRET", ""
-).strip()
+config = json.loads(
+    Path("config.json").read_text(encoding="utf-8")
+)
+
+characters = json.loads(
+    Path("characters.json").read_text(encoding="utf-8")
+)
+
+story = json.loads(
+    Path("episodes/episode.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+API_KEY = os.getenv("WAVESPEED_API_KEY", "").strip()
 
 if not API_KEY:
-    raise RuntimeError("Missing Runway API key")
+    raise RuntimeError("Missing WAVESPEED_API_KEY")
 
-BASE = "https://api.dev.runwayml.com/v1"
+BASE = "https://api.wavespeed.ai/api/v3"
+
+MODEL = "wavespeed-ai/wan-2.2/t2v-480p"
 
 headers = {
     "Authorization": f"Bearer {API_KEY}",
-    "X-Runway-Version": "2024-11-06",
     "Content-Type": "application/json"
 }
 
-MODEL = "gen4.5"
+# Safety: one paid scene per test
+MAX_SCENES = 1
+MAX_TEST_COST_USD = 0.15
+
 DURATION = 5
-COST = DURATION * 12
-
-MAX_CREDITS = 60
-
-if COST > MAX_CREDITS:
-    raise RuntimeError("Budget limit exceeded")
+SIZE = "480*832"
+SCENE_COST = 0.15
 
 output = Path("cinematic")
 output.mkdir(exist_ok=True)
 
-prompt = (
-    "Beautiful cinematic 3D animated children's film. "
-    "An adorable fluffy white rabbit named Benny "
-    "wearing blue overalls, a cute brown bear cub "
-    "named Teddy wearing a green shirt, and a fluffy "
-    "orange kitten named Luna wearing a red shirt. "
-    "The three friends happily walk together through "
-    "an enchanted colorful forest with wildflowers, "
-    "butterflies and golden morning sunlight. "
-    "Expressive large eyes, joyful smiles, detailed "
-    "soft fur, natural body movement, smooth walking "
-    "animation, beautiful cinematic lighting, "
-    "professional animated movie quality. "
-    "Smooth camera tracking shot. "
-    "Family friendly, no text, no logos."
-)
-
-payload = {
-    "model": MODEL,
-    "promptText": prompt,
-    "ratio": "1280:720",
-    "duration": DURATION
+character_map = {
+    c["name"]: c
+    for c in characters["characters"]
 }
 
-print("Estimated credits:", COST)
-
-response = requests.post(
-    BASE + "/text_to_video",
-    headers=headers,
-    json=payload,
-    timeout=60
+NEGATIVE_PROMPT = (
+    "Blurry, low quality, distorted faces, "
+    "extra limbs, unnatural movement, "
+    "flickering, inconsistent clothing, "
+    "text, watermarks, logos"
 )
 
-if not response.ok:
-    print(response.text[:1000])
-    response.raise_for_status()
 
-task_id = response.json()["id"]
+def build_prompt(scene):
 
-print("TASK CREATED:", task_id)
+    descriptions = []
 
-(output / "task_id.txt").write_text(task_id)
+    for name in scene.get("characters", []):
 
-for attempt in range(120):
+        character = character_map.get(name)
 
-    time.sleep(10)
+        if character:
+            descriptions.append(
+                f"{name}, "
+                f"age {character['age']}, "
+                f"{character['appearance']}, "
+                f"wearing {character['outfit']}"
+            )
 
-    response = requests.get(
-        BASE + "/tasks/" + task_id,
-        headers=headers,
-        timeout=30
+    return (
+        "Professional cinematic realistic "
+        "3D animated adventure film. "
+        + "Characters: "
+        + "; ".join(descriptions)
+        + ". Environment: "
+        + scene.get("background", "")
+        + ". Visual: "
+        + scene.get("visual", "")
+        + ". Action: "
+        + scene.get("action", "")
+        + ". Camera: "
+        + scene.get("camera", "")
+        + ". Lighting: "
+        + scene.get("lighting", "")
+        + ". Natural body movement, "
+        "consistent character appearance, "
+        "detailed textures, cinematic lighting, "
+        "vertical composition, no text, no logos."
     )
 
-    response.raise_for_status()
 
-    task = response.json()
-    status = task.get("status")
+def generate_scene(scene, index):
 
-    print("STATUS:", status)
+    path = output / f"scene_{index:02d}.mp4"
 
-    if status == "SUCCEEDED":
+    task_file = output / f"task_{index:02d}.json"
 
-        video_url = task["output"][0]
+    episode_id = story["episode_id"]
 
-        with requests.get(
-            video_url,
-            stream=True,
-            timeout=120
-        ) as video:
+    if task_file.exists():
 
-            video.raise_for_status()
-
-            path = output / "cinematic_test.mp4"
-
-            with path.open("wb") as file:
-                for chunk in video.iter_content(
-                    chunk_size=1024 * 1024
-                ):
-                    file.write(chunk)
-
-        print("SUCCESS:", path)
-        break
-
-    if status in ["FAILED", "CANCELED"]:
-        raise RuntimeError(
-            str(task.get("failure", status))
+        saved = json.loads(
+            task_file.read_text(encoding="utf-8")
         )
 
-else:
+        if saved.get("episode_id") != episode_id:
+            raise RuntimeError(
+                "Previous task exists. Review before retrying."
+            )
+
+        if path.exists() and path.stat().st_size > 0:
+            print("SCENE ALREADY EXISTS:", path)
+            return path
+
+        task_id = saved.get("task_id")
+
+        if not task_id:
+            raise RuntimeError(
+                "Previous submission uncertain. "
+                "Check WaveSpeed history before retrying."
+            )
+
+    else:
+
+        payload = {
+            "prompt": build_prompt(scene),
+            "negative_prompt": NEGATIVE_PROMPT,
+            "size": SIZE,
+            "duration": DURATION,
+            "seed": -1
+        }
+
+        task_file.write_text(
+            json.dumps({
+                "episode_id": episode_id,
+                "task_id": None
+            }),
+            encoding="utf-8"
+        )
+
+        print("GENERATING SCENE:", index)
+        print("ESTIMATED COST: $0.15")
+
+        response = requests.post(
+            f"{BASE}/{MODEL}",
+            headers=headers,
+            json=payload,
+            timeout=60
+        )
+
+        response.raise_for_status()
+
+        body = response.json()
+        task = body.get("data", body)
+
+        task_id = task.get("id")
+
+        if not task_id:
+            raise RuntimeError("Missing task ID")
+
+        task_file.write_text(
+            json.dumps({
+                "episode_id": episode_id,
+                "task_id": task_id
+            }),
+            encoding="utf-8"
+        )
+
+    print("TASK ID:", task_id)
+
+    for attempt in range(120):
+
+        time.sleep(5)
+
+        response = requests.get(
+            f"{BASE}/predictions/{task_id}/result",
+            headers=headers,
+            timeout=30
+        )
+
+        response.raise_for_status()
+
+        body = response.json()
+        task = body.get("data", body)
+
+        status = task.get("status")
+
+        print("STATUS:", status, flush=True)
+
+        if status == "completed":
+
+            urls = task.get("outputs", [])
+
+            if not urls:
+                raise RuntimeError("No video output")
+
+            temporary = path.with_suffix(".part")
+
+            with requests.get(
+                urls[0],
+                stream=True,
+                timeout=120
+            ) as video:
+
+                video.raise_for_status()
+
+                with temporary.open("wb") as file:
+
+                    for chunk in video.iter_content(
+                        chunk_size=1024 * 1024
+                    ):
+                        if chunk:
+                            file.write(chunk)
+
+            if temporary.stat().st_size == 0:
+                raise RuntimeError("Empty video")
+
+            temporary.replace(path)
+
+            print("SCENE READY:", path)
+
+            return path
+
+        if status in {
+            "failed",
+            "cancelled",
+            "canceled",
+            "timeout",
+            "deleted"
+        }:
+            raise RuntimeError(
+                f"Generation ended: {status}"
+            )
+
     raise RuntimeError(
         "Timeout. Check existing task before retrying."
     )
+
+
+def main():
+
+    if os.getenv("ALLOW_PAID_GENERATION") != "true":
+        raise RuntimeError(
+            "Paid generation is disabled"
+        )
+
+    if config.get("video_model") != MODEL:
+        raise RuntimeError("Unexpected video model")
+
+    if MAX_SCENES * SCENE_COST > MAX_TEST_COST_USD:
+        raise RuntimeError("Test budget exceeded")
+
+    scenes = story.get("scenes", [])[:MAX_SCENES]
+
+    if not scenes:
+        raise RuntimeError("No scenes found")
+
+    for index, scene in enumerate(scenes, 1):
+
+        generate_scene(scene, index)
+
+    print("TEENVERSE CINEMATIC TEST COMPLETE")
+
+
+if __name__ == "__main__":
+    main()
