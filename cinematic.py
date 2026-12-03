@@ -2,7 +2,9 @@
 import os
 import json
 import time
+import subprocess
 import requests
+from decimal import Decimal
 from pathlib import Path
 
 config = json.loads(
@@ -21,25 +23,20 @@ story = json.loads(
 
 API_KEY = os.getenv("WAVESPEED_API_KEY", "").strip()
 
-if not API_KEY:
-    raise RuntimeError("Missing WAVESPEED_API_KEY")
-
 BASE = "https://api.wavespeed.ai/api/v3"
-
 MODEL = "wavespeed-ai/wan-2.2/t2v-480p"
+
+MAX_SCENES = 9
+DURATION = 5
+SIZE = "480*832"
+
+SCENE_COST = Decimal("0.15")
+MAX_VIDEO_COST = Decimal("1.35")
 
 headers = {
     "Authorization": f"Bearer {API_KEY}",
     "Content-Type": "application/json"
 }
-
-# Safety: one paid scene per test
-MAX_SCENES = 1
-MAX_TEST_COST_USD = 0.15
-
-DURATION = 5
-SIZE = "480*832"
-SCENE_COST = 0.15
 
 output = Path("cinematic")
 output.mkdir(exist_ok=True)
@@ -51,10 +48,23 @@ character_map = {
 
 NEGATIVE_PROMPT = (
     "Blurry, low quality, distorted faces, "
-    "extra limbs, unnatural movement, "
-    "flickering, inconsistent clothing, "
-    "text, watermarks, logos"
+    "extra fingers, extra limbs, unnatural motion, "
+    "flickering, inconsistent faces, "
+    "inconsistent clothing, bad anatomy, "
+    "text, subtitles, watermarks, logos"
 )
+
+
+def save_json(path, data):
+
+    temporary = path.with_suffix(".tmp")
+
+    temporary.write_text(
+        json.dumps(data, indent=2),
+        encoding="utf-8"
+    )
+
+    temporary.replace(path)
 
 
 def build_prompt(scene):
@@ -63,20 +73,31 @@ def build_prompt(scene):
 
     for name in scene.get("characters", []):
 
-        character = character_map.get(name)
-
-        if character:
-            descriptions.append(
-                f"{name}, "
-                f"age {character['age']}, "
-                f"{character['appearance']}, "
-                f"wearing {character['outfit']}"
+        if name not in character_map:
+            raise RuntimeError(
+                f"Unknown character: {name}"
             )
 
+        character = character_map[name]
+
+        descriptions.append(
+            f"{name}, "
+            f"{character['age']} years old, "
+            f"{character['appearance']}, "
+            f"wearing {character['outfit']}"
+        )
+
     return (
-        "Professional cinematic realistic "
-        "3D animated adventure film. "
-        + "Characters: "
+        "High quality cinematic realistic "
+        "3D animated science fiction adventure. "
+        "Professional film composition. "
+        "Detailed realistic textures. "
+        "Natural body movement. "
+        "Expressive character faces. "
+        "Consistent faces and clothing. "
+        "Smooth cinematic camera movement. "
+        "Vertical 9:16 composition. "
+        "Characters: "
         + "; ".join(descriptions)
         + ". Environment: "
         + scene.get("background", "")
@@ -88,11 +109,47 @@ def build_prompt(scene):
         + scene.get("camera", "")
         + ". Lighting: "
         + scene.get("lighting", "")
-        + ". Natural body movement, "
-        "consistent character appearance, "
-        "detailed textures, cinematic lighting, "
-        "vertical composition, no text, no logos."
+        + ". No text, no logos, no watermarks."
     )
+
+
+def validate_video(path):
+
+    if not path.exists():
+        raise RuntimeError("Video file missing")
+
+    if path.stat().st_size == 0:
+        raise RuntimeError("Empty video file")
+
+    result = subprocess.check_output([
+        "ffprobe",
+        "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "stream=codec_type",
+        "-of", "csv=p=0",
+        str(path)
+    ])
+
+    if "video" not in result.decode():
+        raise RuntimeError("Invalid video stream")
+
+    result = subprocess.check_output([
+        "ffprobe",
+        "-v", "error",
+        "-show_entries", "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(path)
+    ])
+
+    seconds = float(result.decode().strip())
+
+    if not 4.5 <= seconds <= 5.5:
+        raise RuntimeError(
+            f"Unexpected video duration: {seconds}"
+        )
+
+    return seconds
 
 
 def generate_scene(scene, index):
@@ -111,22 +168,31 @@ def generate_scene(scene, index):
 
         if saved.get("episode_id") != episode_id:
             raise RuntimeError(
-                "Previous task exists. Review before retrying."
+                "Previous episode task exists"
             )
 
-        if path.exists() and path.stat().st_size > 0:
-            print("SCENE ALREADY EXISTS:", path)
+        if path.exists():
+
+            validate_video(path)
+
+            print("REUSING SCENE:", index)
+
             return path
 
         task_id = saved.get("task_id")
 
         if not task_id:
             raise RuntimeError(
-                "Previous submission uncertain. "
-                "Check WaveSpeed history before retrying."
+                "Previous payment status uncertain. "
+                "Check WaveSpeed history."
             )
 
     else:
+
+        if path.exists():
+            raise RuntimeError(
+                "Untracked video file exists"
+            )
 
         payload = {
             "prompt": build_prompt(scene),
@@ -136,16 +202,23 @@ def generate_scene(scene, index):
             "seed": -1
         }
 
-        task_file.write_text(
-            json.dumps({
-                "episode_id": episode_id,
-                "task_id": None
-            }),
-            encoding="utf-8"
+        save_json(task_file, {
+            "episode_id": episode_id,
+            "scene": index,
+            "task_id": None,
+            "status": "submitting",
+            "estimated_cost_usd": str(SCENE_COST)
+        })
+
+        print(
+            f"GENERATING SCENE {index}/9",
+            flush=True
         )
 
-        print("GENERATING SCENE:", index)
-        print("ESTIMATED COST: $0.15")
+        print(
+            f"ESTIMATED COST: ${SCENE_COST}",
+            flush=True
+        )
 
         response = requests.post(
             f"{BASE}/{MODEL}",
@@ -164,34 +237,54 @@ def generate_scene(scene, index):
         if not task_id:
             raise RuntimeError("Missing task ID")
 
-        task_file.write_text(
-            json.dumps({
-                "episode_id": episode_id,
-                "task_id": task_id
-            }),
-            encoding="utf-8"
-        )
+        save_json(task_file, {
+            "episode_id": episode_id,
+            "scene": index,
+            "task_id": task_id,
+            "status": "submitted",
+            "estimated_cost_usd": str(SCENE_COST)
+        })
 
-    print("TASK ID:", task_id)
+    print("TASK ID:", task_id, flush=True)
 
-    for attempt in range(120):
+    deadline = time.monotonic() + 900
+
+    while time.monotonic() < deadline:
 
         time.sleep(5)
 
-        response = requests.get(
-            f"{BASE}/predictions/{task_id}/result",
-            headers=headers,
-            timeout=30
-        )
+        try:
 
-        response.raise_for_status()
+            response = requests.get(
+                f"{BASE}/predictions/{task_id}/result",
+                headers=headers,
+                timeout=30
+            )
+
+            if response.status_code in {
+                429, 500, 502, 503, 504
+            }:
+                time.sleep(10)
+                continue
+
+            response.raise_for_status()
+
+        except (
+            requests.Timeout,
+            requests.ConnectionError
+        ):
+            time.sleep(10)
+            continue
 
         body = response.json()
         task = body.get("data", body)
 
         status = task.get("status")
 
-        print("STATUS:", status, flush=True)
+        print(
+            f"SCENE {index}: {status}",
+            flush=True
+        )
 
         if status == "completed":
 
@@ -218,12 +311,20 @@ def generate_scene(scene, index):
                         if chunk:
                             file.write(chunk)
 
-            if temporary.stat().st_size == 0:
-                raise RuntimeError("Empty video")
+            seconds = validate_video(temporary)
 
             temporary.replace(path)
 
-            print("SCENE READY:", path)
+            save_json(task_file, {
+                "episode_id": episode_id,
+                "scene": index,
+                "task_id": task_id,
+                "status": "completed",
+                "duration": seconds,
+                "estimated_cost_usd": str(SCENE_COST)
+            })
+
+            print("SCENE READY:", path, flush=True)
 
             return path
 
@@ -234,38 +335,140 @@ def generate_scene(scene, index):
             "timeout",
             "deleted"
         }:
+
+            save_json(task_file, {
+                "episode_id": episode_id,
+                "scene": index,
+                "task_id": task_id,
+                "status": status,
+                "estimated_cost_usd": str(SCENE_COST)
+            })
+
             raise RuntimeError(
-                f"Generation ended: {status}"
+                f"Scene {index} ended: {status}"
             )
 
     raise RuntimeError(
-        "Timeout. Check existing task before retrying."
+        "Generation timeout. "
+        "Check existing task before retrying."
     )
 
 
 def main():
 
+    if not API_KEY:
+        raise RuntimeError(
+            "Missing WAVESPEED_API_KEY"
+        )
+
     if os.getenv("ALLOW_PAID_GENERATION") != "true":
         raise RuntimeError(
-            "Paid generation is disabled"
+            "Paid generation disabled"
+        )
+
+    if os.getenv("APPROVE_FULL_VIDEO") != "true":
+        raise RuntimeError(
+            "Full video approval required"
         )
 
     if config.get("video_model") != MODEL:
-        raise RuntimeError("Unexpected video model")
+        raise RuntimeError(
+            "Unexpected video model"
+        )
 
-    if MAX_SCENES * SCENE_COST > MAX_TEST_COST_USD:
-        raise RuntimeError("Test budget exceeded")
+    if config.get("scenes_per_short") != MAX_SCENES:
+        raise RuntimeError(
+            "Unexpected scene count"
+        )
 
-    scenes = story.get("scenes", [])[:MAX_SCENES]
+    if config.get("scene_duration_seconds") != DURATION:
+        raise RuntimeError(
+            "Unexpected scene duration"
+        )
 
-    if not scenes:
-        raise RuntimeError("No scenes found")
+    if config.get("generation_size") != SIZE:
+        raise RuntimeError(
+            "Unexpected generation size"
+        )
+
+    if Decimal(str(config["scene_cost_usd"])) != SCENE_COST:
+        raise RuntimeError(
+            "Unexpected configured price"
+        )
+
+    scenes = story.get("scenes", [])
+
+    if len(scenes) != MAX_SCENES:
+        raise RuntimeError(
+            "Exactly 9 scenes required"
+        )
+
+    estimated_cost = len(scenes) * SCENE_COST
+
+    if estimated_cost > MAX_VIDEO_COST:
+        raise RuntimeError(
+            "Estimated video budget exceeded"
+        )
 
     for index, scene in enumerate(scenes, 1):
 
-        generate_scene(scene, index)
+        if scene.get("scene") != index:
+            raise RuntimeError(
+                "Invalid scene order"
+            )
 
-    print("TEENVERSE CINEMATIC TEST COMPLETE")
+        if scene.get("duration") != DURATION:
+            raise RuntimeError(
+                "Invalid scene duration"
+            )
+
+        for field in [
+            "background",
+            "visual",
+            "action",
+            "camera",
+            "lighting"
+        ]:
+            if not scene.get(field):
+                raise RuntimeError(
+                    f"Missing {field} in scene {index}"
+                )
+
+        build_prompt(scene)
+
+    print("=" * 50)
+    print("TEENVERSE AI CINEMATIC PRODUCTION")
+    print("SCENES:", MAX_SCENES)
+    print("DURATION: 45 seconds")
+    print("ESTIMATED COST: $", estimated_cost)
+    print("=" * 50)
+
+    completed = []
+
+    for index, scene in enumerate(scenes, 1):
+
+        path = generate_scene(scene, index)
+
+        completed.append(str(path))
+
+        print(
+            f"PROGRESS: {index}/9",
+            flush=True
+        )
+
+    save_json(output / "production.json", {
+        "episode_id": story["episode_id"],
+        "title": story["title"],
+        "scenes": completed,
+        "duration": 45,
+        "estimated_cost_usd": str(estimated_cost),
+        "status": "completed"
+    })
+
+    print("=" * 50)
+    print("ALL 9 CINEMATIC SCENES READY")
+    print("TEENVERSE AI PRODUCTION COMPLETE")
+    print("=" * 50)
 
 
 if __name__ == "__main__":
