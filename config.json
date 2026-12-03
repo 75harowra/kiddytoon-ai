@@ -1,21 +1,28 @@
 
 {
   "project": "TeenVerse AI",
+  "version": "2.0",
   "channel": "TeenVerse AI",
   "language": "en",
   "audience": "12-16",
   "made_for_kids": true,
-  "monthly_budget_eur": 20,
+  "monthly_budget_eur": 100,
+  "video_provider": "wavespeed",
+  "video_model": "wavespeed-ai/wan-2.2/t2v-480p",
+  "scene_cost_usd": 0.15,
+  "scene_duration_seconds": 5,
+  "scenes_per_short": 9,
   "episode_duration_seconds": 0,
   "short_duration_seconds": 45,
   "episodes_per_day": 0,
   "shorts_per_day": 2,
+  "generation_size": "480*832",
   "resolution": {
     "width": 1080,
     "height": 1920
   },
   "fps": 30,
-  "style": "high quality cinematic 3D animation, realistic motion, dramatic lighting, consistent characters",
+  "style": "High quality cinematic realistic 3D animation, natural character movement, dramatic lighting, consistent characters, dynamic camera movements",
   "voice": "en-US-GuyNeural",
   "themes": [
     "Action",
