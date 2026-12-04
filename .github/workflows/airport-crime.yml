@@ -24,39 +24,12 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Prepare research
-        run: |
-          mkdir -p airport_output
-          python - <<'PY'
-          import json
-          from pathlib import Path
+      - name: Research real airport cases
+        run: python airport_research.py
 
-          config = {
-              "channel": "Airport Crime Files",
-              "language": "English",
-              "monthly_budget_eur": 0,
-              "daily_videos": 2,
-              "daily_shorts": 1,
-              "auto_publish": False,
-              "verified_sources_only": True,
-              "license_review_required": True,
-              "sources": [
-                  "https://www.cbp.gov/newsroom",
-                  "https://www.justice.gov/news",
-                  "https://www.dvidshub.net/",
-                  "https://www.ice.gov/newsroom"
-              ]
-          }
-
-          Path("airport_output/config.json").write_text(
-              json.dumps(config, indent=2)
-          )
-
-          print("Airport Crime Files initialized")
-          PY
-
-      - name: Upload results
+      - name: Save research report
         uses: actions/upload-artifact@v4
         with:
-          name: airport-crime-research
+          name: airport-crime-cases
           path: airport_output/
+          if-no-files-found: error
