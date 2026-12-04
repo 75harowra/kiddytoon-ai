@@ -1,0 +1,62 @@
+name: Airport Crime Files
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: airport-crime-production
+  cancel-in-progress: false
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Prepare research
+        run: |
+          mkdir -p airport_output
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          config = {
+              "channel": "Airport Crime Files",
+              "language": "English",
+              "monthly_budget_eur": 0,
+              "daily_videos": 2,
+              "daily_shorts": 1,
+              "auto_publish": False,
+              "verified_sources_only": True,
+              "license_review_required": True,
+              "sources": [
+                  "https://www.cbp.gov/newsroom",
+                  "https://www.justice.gov/news",
+                  "https://www.dvidshub.net/",
+                  "https://www.ice.gov/newsroom"
+              ]
+          }
+
+          Path("airport_output/config.json").write_text(
+              json.dumps(config, indent=2)
+          )
+
+          print("Airport Crime Files initialized")
+          PY
+
+      - name: Upload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: airport-crime-research
+          path: airport_output/
