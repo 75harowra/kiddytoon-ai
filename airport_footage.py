@@ -2,54 +2,71 @@
 import os
 import json
 import time
+import re
 import requests
 from pathlib import Path
 from datetime import datetime, timezone
 
-VERSION = "2.0 DVIDS Diagnostic"
+VERSION = "3.0 Smart Footage Search"
 
-OUTPUT = Path("airport_output")
-OUTPUT.mkdir(exist_ok=True)
+ROOT = Path("airport_output")
+ROOT.mkdir(exist_ok=True)
 
 API_KEY = os.getenv("DVIDS_API_KEY", "").strip()
 API = "https://api.dvidshub.net/search"
 
-QUERIES = [
-    "airport drug seizure",
-    "airport customs arrest",
-    "airport cash seizure",
-    "airport narcotics",
-    "airport smuggling",
-    "airport border protection",
-    "airport security",
+SCRIPT = ROOT / "script_1.json"
+REPORT = ROOT / "airport_footage.json"
+
+MAX_CANDIDATES = 5
+
+SESSION = requests.Session()
+
+FALLBACK_QUERIES = [
     "airport terminal",
-    "customs inspection"
+    "airport exterior",
+    "airport security",
+    "airport customs",
+    "customs inspection",
+    "airport police",
+    "airport investigation",
+    "airport runway",
+    "passenger terminal",
+    "airport operations"
 ]
 
-videos = []
-seen = set()
-errors = []
-
 report = {
-    "channel": "Airport Crime Files",
     "version": VERSION,
+    "channel": "Airport Crime Files Global",
+    "episode": 1,
     "generated_at": datetime.now(
         timezone.utc
     ).isoformat(),
     "connection_verified": False,
     "total_videos": 0,
-    "videos": videos,
-    "errors": errors,
-    "approved_for_publish": False
+    "videos": [],
+    "scenes": [],
+    "errors": [],
+    "approved_for_publish": False,
+    "automatic_publishing": False
 }
 
-path = OUTPUT / "airport_footage.json"
+CACHE = {}
+ASSETS = {}
+SELECTED = set()
 
 
 def save_report():
-    report["total_videos"] = len(videos)
 
-    path.write_text(
+    report["videos"] = list(
+        ASSETS.values()
+    )
+
+    report["total_videos"] = len(
+        ASSETS
+    )
+
+    REPORT.write_text(
         json.dumps(
             report,
             ensure_ascii=False,
@@ -59,21 +76,42 @@ def save_report():
     )
 
 
-def search(params, label):
+def words(value):
+
+    return set(
+        re.findall(
+            r"[a-z0-9]+",
+            str(value).lower()
+        )
+    )
+
+
+def search(query):
+
+    query = str(query).strip()[:100]
+
+    if not query:
+        return []
+
+    if query in CACHE:
+        return CACHE[query]
 
     for attempt in range(3):
 
         try:
 
-            response = requests.get(
+            response = SESSION.get(
                 API,
                 params={
                     "api_key": API_KEY,
-                    **params
+                    "q": query,
+                    "type": "video",
+                    "max_results": 30,
+                    "sort": "score"
                 },
                 headers={
                     "Accept": "application/json",
-                    "User-Agent": "AirportCrimeFiles/2.0"
+                    "User-Agent": "AirportCrimeFiles/3.0"
                 },
                 timeout=45,
                 allow_redirects=False
@@ -82,8 +120,8 @@ def search(params, label):
             status = response.status_code
 
             print(
-                "QUERY:", label,
-                "HTTP STATUS:", status,
+                "SEARCH:", query,
+                "STATUS:", status,
                 flush=True
             )
 
@@ -91,47 +129,28 @@ def search(params, label):
 
                 data = response.json()
 
-                if not isinstance(data, dict):
-                    raise ValueError(
-                        "Invalid response format"
-                    )
-
-                results = data.get("results")
+                results = data.get(
+                    "results", []
+                )
 
                 if not isinstance(results, list):
                     raise ValueError(
-                        "Missing results list"
+                        "Invalid results"
                     )
 
-                report["connection_verified"] = True
+                report[
+                    "connection_verified"
+                ] = True
+
+                CACHE[query] = results
 
                 return results
 
-            messages = {
-                400: "Invalid search parameters",
-                401: "Authentication rejected",
-                403: "Access forbidden: check public key or domain restrictions",
-                404: "API endpoint not found",
-                429: "API rate limit",
-                500: "Server error",
-                502: "Bad gateway",
-                503: "Service temporarily unavailable",
-                504: "Gateway timeout"
-            }
-
-            message = messages.get(
-                status,
-                "Unexpected HTTP response"
-            )
-
-            errors.append({
-                "query": label,
+            report["errors"].append({
+                "query": query,
                 "status": status,
-                "message": message,
                 "attempt": attempt + 1
             })
-
-            print("DVIDS ERROR:", message, flush=True)
 
             save_report()
 
@@ -139,127 +158,146 @@ def search(params, label):
                 429, 500, 502, 503, 504
             ) and attempt < 2:
 
-                time.sleep(10 * (attempt + 1))
+                time.sleep(
+                    10 * (attempt + 1)
+                )
+
                 continue
 
-            return None
+            return []
 
         except (
             requests.RequestException,
             ValueError
         ) as error:
 
-            errors.append({
-                "query": label,
+            report["errors"].append({
+                "query": query,
                 "error": type(error).__name__,
                 "attempt": attempt + 1
             })
-
-            print(
-                "CONNECTION ERROR:",
-                type(error).__name__,
-                flush=True
-            )
 
             save_report()
 
             if attempt < 2:
                 time.sleep(10)
 
-    return None
+    return []
 
 
-print("================================")
-print("AIRPORT CRIME FILES")
-print("VERSION:", VERSION)
-print("================================")
+def scene_queries(scene, number):
 
-if not API_KEY:
+    queries = []
 
-    errors.append({
-        "message": "Missing DVIDS_API_KEY"
-    })
+    for field in [
+        "visual_keywords",
+        "search_keywords",
+        "footage_keywords",
+        "visual"
+    ]:
 
-    save_report()
+        value = scene.get(field, [])
 
-    raise RuntimeError(
-        "Missing DVIDS_API_KEY"
-    )
+        if isinstance(value, str):
+            value = [value]
 
-print("API KEY PRESENT: YES")
-
-print(
-    "PUBLIC KEY PREFIX:",
-    "OK" if API_KEY.startswith("key-")
-    else "CHECK REQUIRED"
-)
-
-print("TESTING BASIC DVIDS CONNECTION")
-
-test = search(
-    {
-        "q": "airport",
-        "max_results": 2
-    },
-    "connection_test"
-)
-
-if test is None:
-
-    save_report()
-
-    raise RuntimeError(
-        "DVIDS connection test failed"
-    )
-
-print("SUCCESS: DVIDS connection verified")
-print("STARTING VIDEO SEARCH")
-
-for query in QUERIES:
-
-    results = search(
-        {
-            "q": query,
-            "type": "video",
-            "max_results": 30,
-            "sort": "score"
-        },
-        query
-    )
-
-    if results is None:
-        continue
-
-    print(
-        "RESULTS:",
-        len(results),
-        flush=True
-    )
-
-    for item in results:
-
-        if not isinstance(item, dict):
+        if not isinstance(value, list):
             continue
 
-        asset_id = item.get("id")
-        link = item.get("url")
+        for query in value:
 
-        if not asset_id or not link:
-            continue
+            if not isinstance(query, str):
+                continue
 
-        if item.get("type") != "video":
-            continue
+            query = query.strip()
 
-        if asset_id in seen:
-            continue
+            if not query:
+                continue
 
-        seen.add(asset_id)
+            if not re.search(
+                r"[a-zA-Z]", query
+            ):
+                continue
 
-        videos.append({
+            queries.append(query[:100])
+
+    queries = list(
+        dict.fromkeys(queries)
+    )[:3]
+
+    queries.append(
+        FALLBACK_QUERIES[number - 1]
+    )
+
+    queries.append(
+        "airport terminal"
+    )
+
+    return list(
+        dict.fromkeys(queries)
+    )
+
+
+def relevance(item, query):
+
+    stop = {
+        "the", "and", "for", "with",
+        "from", "video", "footage",
+        "showing", "scene", "shot"
+    }
+
+    requested = words(query) - stop
+
+    title = words(
+        item.get("title", "")
+    )
+
+    description = words(
+        item.get("short_description", "")
+    )
+
+    title_match = len(
+        requested & title
+    )
+
+    description_match = len(
+        requested & description
+    )
+
+    return (
+        title_match * 5
+        + description_match * 2
+    )
+
+
+def register(item, query):
+
+    asset_id = item.get("id")
+    url = item.get("url")
+
+    if not asset_id or not url:
+        return None
+
+    if item.get("type") != "video":
+        return None
+
+    if not str(asset_id).startswith(
+        "video:"
+    ):
+        return None
+
+    if not str(url).startswith(
+        "https://"
+    ):
+        return None
+
+    if asset_id not in ASSETS:
+
+        ASSETS[asset_id] = {
             "id": asset_id,
             "title": item.get("title"),
             "source": "DVIDS",
-            "url": link,
+            "url": url,
             "date": item.get("date"),
             "duration": item.get("duration"),
             "description": item.get(
@@ -271,30 +309,206 @@ for query in QUERIES:
             "search_query": query,
             "copyright_policy":
                 "https://api.dvidshub.net/docs/copyright",
+            "illustrative_only": True,
             "license_verified": False,
             "case_match_verified": False,
             "footage_verified": False,
             "approved_for_publish": False
+        }
+
+    return asset_id
+
+
+def main():
+
+    print("AIRPORT CRIME FILES GLOBAL")
+    print("VERSION:", VERSION)
+
+    if not API_KEY:
+
+        raise RuntimeError(
+            "Missing DVIDS_API_KEY"
+        )
+
+    if not SCRIPT.exists():
+
+        raise RuntimeError(
+            "Missing script_1.json"
+        )
+
+    script = json.loads(
+        SCRIPT.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    scenes = script.get(
+        "scenes", []
+    )
+
+    if len(scenes) != 10:
+
+        raise RuntimeError(
+            "Expected exactly 10 scenes"
+        )
+
+    numbers = [
+        int(scene["scene"])
+        for scene in scenes
+    ]
+
+    if sorted(numbers) != list(
+        range(1, 11)
+    ):
+
+        raise RuntimeError(
+            "Invalid scene numbering"
+        )
+
+    scenes.sort(
+        key=lambda s: int(s["scene"])
+    )
+
+    report["title"] = script.get(
+        "title"
+    )
+
+    for scene in scenes:
+
+        number = int(
+            scene["scene"]
+        )
+
+        print(
+            "RESEARCHING SCENE:",
+            number,
+            flush=True
+        )
+
+        queries = scene_queries(
+            scene, number
+        )
+
+        candidates = {}
+
+        for query in queries:
+
+            results = search(query)
+
+            for item in results:
+
+                if not isinstance(item, dict):
+                    continue
+
+                score = relevance(
+                    item, query
+                )
+
+                if score <= 0:
+                    continue
+
+                asset_id = register(
+                    item, query
+                )
+
+                if not asset_id:
+                    continue
+
+                old = candidates.get(
+                    asset_id, {}
+                )
+
+                if score > old.get(
+                    "score", -1
+                ):
+
+                    candidates[asset_id] = {
+                        "asset_id": asset_id,
+                        "score": score,
+                        "query": query
+                    }
+
+            time.sleep(0.5)
+
+        ranked = sorted(
+            candidates.values(),
+            key=lambda x: x["score"],
+            reverse=True
+        )
+
+        available = [
+            item for item in ranked
+            if item["asset_id"]
+            not in SELECTED
+        ]
+
+        best = (
+            available[0]
+            if available
+            else None
+        )
+
+        if best:
+
+            SELECTED.add(
+                best["asset_id"]
+            )
+
+        report["scenes"].append({
+            "scene": number,
+            "queries": queries,
+            "recommended_asset": best,
+            "candidates":
+                available[:MAX_CANDIDATES],
+            "review_status": "pending",
+            "license_verified": False,
+            "approved_for_publish": False
         })
+
+        save_report()
+
+        print(
+            "SCENE:", number,
+            "CANDIDATES:", len(available),
+            "RECOMMENDED:",
+            best["asset_id"]
+            if best else "NONE",
+            flush=True
+        )
+
+    report["recommended_scenes"] = sum(
+        1 for scene in report["scenes"]
+        if scene["recommended_asset"]
+    )
 
     save_report()
 
-    time.sleep(1)
+    if not report["connection_verified"]:
 
-save_report()
+        raise RuntimeError(
+            "DVIDS connection failed"
+        )
 
-print("================================")
-print("DVIDS CONNECTION: VERIFIED")
-print("TOTAL VIDEOS:", len(videos))
-print("TOTAL ERRORS:", len(errors))
-print("REPORT:", path)
-print("MANUAL LICENSE REVIEW REQUIRED")
-print("AUTOMATIC PUBLISHING DISABLED")
-print("================================")
+    print("TOTAL ASSETS:", len(ASSETS))
 
-if not videos:
-    raise RuntimeError(
-        "Connected successfully but no videos found"
+    print(
+        "SCENES WITH FOOTAGE:",
+        report["recommended_scenes"],
+        "/ 10"
     )
 
-print("SUCCESS: Footage research completed")
+    if report["recommended_scenes"] != 10:
+
+        raise RuntimeError(
+            "Insufficient unique footage"
+        )
+
+    print("SUCCESS: Footage research completed")
+    print("10 UNIQUE RECOMMENDATIONS")
+    print("REPORT:", REPORT)
+    print("MANUAL LICENSE REVIEW REQUIRED")
+    print("AUTOMATIC PUBLISHING DISABLED")
+
+
+if __name__ == "__main__":
+    main()
