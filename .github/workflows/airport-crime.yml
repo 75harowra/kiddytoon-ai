@@ -14,7 +14,7 @@ concurrency:
 jobs:
   research:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -26,7 +26,12 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: pip install requests feedparser groq
+        run: pip install requests feedparser groq edge-tts
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
 
       - name: Research real airport cases
         run: python airport_research.py
@@ -41,10 +46,14 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: python airport_translate.py
 
-      - name: Save research and Arabic scripts
+      - name: Generate professional documentary voice
+        run: python airport_voice.py
+
+      - name: Save documentary production
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: airport-crime-cases
+          name: airport-crime-production
           path: airport_output/
           if-no-files-found: error
+          retention-days: 7
