@@ -1,5 +1,5 @@
 
-name: Airport Crime Files
+name: Airport Crime Files Global
 
 on:
   workflow_dispatch:
@@ -12,9 +12,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  research:
+  production:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
+
+    env:
+      PYTHONUNBUFFERED: "1"
+      AIRPORT_PREVIEW: "true"
 
     steps:
       - name: Checkout
@@ -36,96 +40,220 @@ jobs:
 
       - name: Install dependencies
         run: |
+          python -m pip install --upgrade pip
           pip install requests feedparser groq edge-tts
 
-      - name: Install FFmpeg
+      - name: Install FFmpeg and fonts
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-dejavu-core
-
-      - name: Search documentary footage
-        id: footage
-        continue-on-error: true
-        env:
-          DVIDS_API_KEY: ${{ secrets.DVIDS_API_KEY }}
-        run: python airport_footage.py
-
-      - name: Test DVIDS video download
-        id: download
-        continue-on-error: true
-        timeout-minutes: 10
-        env:
-          DVIDS_API_KEY: ${{ secrets.DVIDS_API_KEY }}
-        run: python airport_download.py
+          ffmpeg -version
+          ffprobe -version
 
       - name: Research real airport cases
         id: research
+        timeout-minutes: 15
         run: python airport_research.py
 
-      - name: Write English documentary script
+      - name: Write English documentary
         id: writer
+        timeout-minutes: 15
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: python airport_writer.py
 
-      - name: Generate English documentary voice
+      - name: Verify documentary script
+        id: script_check
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          path = Path("airport_output/script_1.json")
+
+          if not path.exists():
+              raise RuntimeError("Missing script_1.json")
+
+          data = json.loads(
+              path.read_text(encoding="utf-8")
+          )
+
+          scenes = data.get("scenes", [])
+
+          numbers = sorted(
+              int(s["scene"]) for s in scenes
+          )
+
+          if numbers != list(range(1, 11)):
+              raise RuntimeError("Expected 10 scenes")
+
+          print("SUCCESS: 10 scenes verified")
+          PY
+
+      - name: Generate English narration
         id: voice
-        if: ${{ !cancelled() && steps.writer.outcome == 'success' }}
+        timeout-minutes: 15
         run: python airport_voice.py
 
-      - name: Verify downloaded video
-        id: video_check
-        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
-        continue-on-error: true
+      - name: Verify narration
+        id: audio_check
         run: |
-          test -s airport_output/test_footage.mp4
-          ffprobe -v error \
-            -select_streams v:0 \
-            -show_entries stream=codec_name,width,height \
-            -of json \
-            airport_output/test_footage.mp4
-          ffmpeg -v error -xerror \
-            -i airport_output/test_footage.mp4 \
-            -map 0:v:0 -f null -
-          echo "VIDEO VERIFIED"
+          python - <<'PY'
+          from pathlib import Path
 
-      - name: Save documentary production
+          folder = Path(
+              "airport_output/audio/episode_01"
+          )
+
+          for number in range(1, 11):
+              audio = folder / f"scene_{number:02d}.mp3"
+
+              if not audio.exists():
+                  raise RuntimeError(f"Missing {audio}")
+
+              if audio.stat().st_size == 0:
+                  raise RuntimeError(f"Empty {audio}")
+
+          print("SUCCESS: 10 audio files verified")
+          PY
+
+      - name: Search footage for all scenes
+        id: footage
+        timeout-minutes: 20
+        env:
+          DVIDS_API_KEY: ${{ secrets.DVIDS_API_KEY }}
+        run: python airport_footage.py
+
+      - name: Download documentary footage
+        id: download
+        timeout-minutes: 30
+        env:
+          DVIDS_API_KEY: ${{ secrets.DVIDS_API_KEY }}
+        run: python airport_download.py
+
+      - name: Verify all downloaded clips
+        id: video_check
+        timeout-minutes: 10
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          root = Path("airport_output")
+
+          report = json.loads(
+              (root / "airport_downloads.json")
+              .read_text(encoding="utf-8")
+          )
+
+          clips = report.get("clips", [])
+
+          if len(clips) != 10:
+              raise RuntimeError("Expected 10 clips")
+
+          numbers = sorted(
+              int(item["scene"]) for item in clips
+          )
+
+          if numbers != list(range(1, 11)):
+              raise RuntimeError("Invalid scene numbers")
+
+          for item in clips:
+
+              if item.get("download_verified") is not True:
+                  raise RuntimeError("Unverified clip")
+
+              path = (
+                  root / "downloaded_clips"
+                  / Path(item["file"]).name
+              )
+
+              if not path.exists():
+                  raise RuntimeError(f"Missing {path}")
+
+              if path.stat().st_size == 0:
+                  raise RuntimeError(f"Empty {path}")
+
+          print("SUCCESS: All 10 clips verified")
+          PY
+
+      - name: Render cinematic documentary
+        id: editor
+        timeout-minutes: 45
+        run: python airport_editor.py
+
+      - name: Verify final documentary
+        id: final_check
+        timeout-minutes: 15
+        run: |
+          VIDEO="airport_output/final/airport_episode_01_preview.mp4"
+
+          test -s "$VIDEO"
+
+          ffprobe -v error \
+            -show_entries format=duration,size \
+            -show_entries stream=codec_name,width,height \
+            -of json "$VIDEO"
+
+          ffmpeg -v error -xerror \
+            -i "$VIDEO" \
+            -map 0:v:0 \
+            -map 0:a:0 \
+            -f null -
+
+          echo "SUCCESS: Documentary verified"
+
+      - name: Save final documentary
+        if: ${{ !cancelled() && steps.final_check.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Airport-Crime-Files-Episode-01
+          path: airport_output/final/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Save production reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: airport-crime-production
-          path: airport_output/
-          if-no-files-found: error
+          name: Airport-Production-Reports
+          path: |
+            airport_output/*.json
+            airport_output/final/*.json
+          if-no-files-found: warn
           retention-days: 7
+
+      - name: Save footage for private review
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Airport-Footage-Review
+          path: airport_output/downloaded_clips/
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
 
       - name: Production status report
         if: ${{ !cancelled() }}
         run: |
-          echo "## Airport Crime Files" >> "$GITHUB_STEP_SUMMARY"
-          echo "Version: 2.1 DVIDS Download Test" >> "$GITHUB_STEP_SUMMARY"
-          echo "Language: English" >> "$GITHUB_STEP_SUMMARY"
-          echo "Research: ${{ steps.research.outcome }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Script: ${{ steps.writer.outcome }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Voice: ${{ steps.voice.outcome }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "DVIDS Search: ${{ steps.footage.outcome }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "DVIDS Download: ${{ steps.download.outcome }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Video Verification: ${{ steps.video_check.outcome }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Arabic translation: Disabled" >> "$GITHUB_STEP_SUMMARY"
-          echo "License review required" >> "$GITHUB_STEP_SUMMARY"
-          echo "Automatic publishing disabled" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Verify production status
-        if: ${{ !cancelled() }}
-        run: |
-          if [ "${{ steps.research.outcome }}" != "success" ] || \
-             [ "${{ steps.writer.outcome }}" != "success" ] || \
-             [ "${{ steps.voice.outcome }}" != "success" ] || \
-             [ "${{ steps.footage.outcome }}" != "success" ] || \
-             [ "${{ steps.download.outcome }}" != "success" ] || \
-             [ "${{ steps.video_check.outcome }}" != "success" ]; then
-            echo "Production incomplete. Review the report."
-            exit 1
-          fi
-          echo "SUCCESS: All test stages completed."
-          echo "VIDEO DOWNLOAD VERIFIED"
-          echo "AUTOMATIC PUBLISHING DISABLED"
+          {
+            echo "## Airport Crime Files Global"
+            echo "Version: 3.0 Full Documentary Production"
+            echo "Language: English"
+            echo "Resolution: 1920x1080"
+            echo "FPS: 30"
+            echo "Research: ${{ steps.research.outcome }}"
+            echo "Script: ${{ steps.writer.outcome }}"
+            echo "Script check: ${{ steps.script_check.outcome }}"
+            echo "Narration: ${{ steps.voice.outcome }}"
+            echo "Audio check: ${{ steps.audio_check.outcome }}"
+            echo "Footage search: ${{ steps.footage.outcome }}"
+            echo "Footage download: ${{ steps.download.outcome }}"
+            echo "Footage check: ${{ steps.video_check.outcome }}"
+            echo "Cinematic editor: ${{ steps.editor.outcome }}"
+            echo "Final verification: ${{ steps.final_check.outcome }}"
+            echo "Private preview only"
+            echo "License review required"
+            echo "Automatic publishing disabled"
+          } >> "$GITHUB_STEP_SUMMARY"
