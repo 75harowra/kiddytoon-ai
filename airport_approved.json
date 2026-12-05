@@ -1,0 +1,12 @@
+
+{
+  "version": "1.0",
+  "channel": "Airport Crime Files Global",
+  "episode": 1,
+  "required_scenes": 10,
+  "review_status": "pending",
+  "footage_type": "illustrative",
+  "clips": [],
+  "episode_approved_for_publish": false,
+  "automatic_publishing": false
+}
