@@ -31,6 +31,8 @@ jobs:
           python -m py_compile airport_writer.py
           python -m py_compile airport_voice.py
           python -m py_compile airport_footage.py
+          python -m py_compile airport_download.py
+          python -m py_compile airport_editor.py
 
       - name: Install dependencies
         run: |
@@ -39,7 +41,7 @@ jobs:
       - name: Install FFmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
 
       - name: Search documentary footage
         id: footage
@@ -47,6 +49,14 @@ jobs:
         env:
           DVIDS_API_KEY: ${{ secrets.DVIDS_API_KEY }}
         run: python airport_footage.py
+
+      - name: Test DVIDS video download
+        id: download
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          DVIDS_API_KEY: ${{ secrets.DVIDS_API_KEY }}
+        run: python airport_download.py
 
       - name: Research real airport cases
         id: research
@@ -63,6 +73,22 @@ jobs:
         if: ${{ !cancelled() && steps.writer.outcome == 'success' }}
         run: python airport_voice.py
 
+      - name: Verify downloaded video
+        id: video_check
+        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          test -s airport_output/test_footage.mp4
+          ffprobe -v error \
+            -select_streams v:0 \
+            -show_entries stream=codec_name,width,height \
+            -of json \
+            airport_output/test_footage.mp4
+          ffmpeg -v error -xerror \
+            -i airport_output/test_footage.mp4 \
+            -map 0:v:0 -f null -
+          echo "VIDEO VERIFIED"
+
       - name: Save documentary production
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -76,14 +102,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           echo "## Airport Crime Files" >> "$GITHUB_STEP_SUMMARY"
-          echo "Version: English Only" >> "$GITHUB_STEP_SUMMARY"
+          echo "Version: 2.1 DVIDS Download Test" >> "$GITHUB_STEP_SUMMARY"
           echo "Language: English" >> "$GITHUB_STEP_SUMMARY"
-          echo "Arabic translation: Disabled" >> "$GITHUB_STEP_SUMMARY"
           echo "Research: ${{ steps.research.outcome }}" >> "$GITHUB_STEP_SUMMARY"
           echo "Script: ${{ steps.writer.outcome }}" >> "$GITHUB_STEP_SUMMARY"
           echo "Voice: ${{ steps.voice.outcome }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "DVIDS: ${{ steps.footage.outcome }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Manual review required" >> "$GITHUB_STEP_SUMMARY"
+          echo "DVIDS Search: ${{ steps.footage.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "DVIDS Download: ${{ steps.download.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Video Verification: ${{ steps.video_check.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Arabic translation: Disabled" >> "$GITHUB_STEP_SUMMARY"
+          echo "License review required" >> "$GITHUB_STEP_SUMMARY"
           echo "Automatic publishing disabled" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify production status
@@ -92,8 +120,12 @@ jobs:
           if [ "${{ steps.research.outcome }}" != "success" ] || \
              [ "${{ steps.writer.outcome }}" != "success" ] || \
              [ "${{ steps.voice.outcome }}" != "success" ] || \
-             [ "${{ steps.footage.outcome }}" != "success" ]; then
+             [ "${{ steps.footage.outcome }}" != "success" ] || \
+             [ "${{ steps.download.outcome }}" != "success" ] || \
+             [ "${{ steps.video_check.outcome }}" != "success" ]; then
             echo "Production incomplete. Review the report."
             exit 1
           fi
-          echo "All English production stages completed."
+          echo "SUCCESS: All test stages completed."
+          echo "VIDEO DOWNLOAD VERIFIED"
+          echo "AUTOMATIC PUBLISHING DISABLED"
