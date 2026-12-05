@@ -1,208 +1,149 @@
 
+import os
 import json
-import subprocess
 import requests
+import subprocess
 from pathlib import Path
 from urllib.parse import urlparse
 
-VERSION = "1.0 Verified Footage Downloader"
+VERSION = "2.0 DVIDS API Test"
 
 ROOT = Path("airport_output")
-CLIPS = ROOT / "approved_clips"
-CLIPS.mkdir(parents=True, exist_ok=True)
+ROOT.mkdir(exist_ok=True)
 
-SOURCE = ROOT / "airport_footage.json"
-REVIEW = Path("airport_approved.json")
+KEY = os.environ["DVIDS_API_KEY"].strip()
+API = "https://api.dvidshub.net/asset"
 
+ASSET_ID = "video:608288"
 MAX_BYTES = 250 * 1024 * 1024
 
-def load(path):
-    return json.loads(
-        path.read_text(encoding="utf-8")
+print("AIRPORT CRIME FILES")
+print("VERSION:", VERSION)
+
+try:
+    response = requests.get(
+        API,
+        params={
+            "api_key": KEY,
+            "id": ASSET_ID
+        },
+        timeout=45,
+        allow_redirects=False
+    )
+except requests.RequestException:
+    raise RuntimeError("API connection failed") from None
+
+print("API STATUS:", response.status_code)
+
+if response.status_code != 200:
+    raise RuntimeError("Asset API request failed")
+
+asset = response.json()["results"]
+
+if asset.get("id") != ASSET_ID:
+    raise RuntimeError("Unexpected asset ID")
+
+print("TITLE:", asset.get("title"))
+
+files = asset.get("files", [])
+
+def trusted(url):
+    p = urlparse(url)
+    return (
+        p.scheme == "https"
+        and p.hostname == "d34w7g4gy10iej.cloudfront.net"
+        and p.path.lower().endswith(".mp4")
+        and not p.username
+        and not p.password
     )
 
-def save(path, data):
-    path.write_text(
-        json.dumps(
-            data,
-            ensure_ascii=False,
-            indent=2
-        ),
-        encoding="utf-8"
-    )
+options = [
+    item for item in files
+    if trusted(item.get("src", ""))
+    and item.get("type") == "video/mp4"
+    and 0 < int(item.get("size") or 0) <= MAX_BYTES
+]
 
-def verify_video(path):
-    result = subprocess.run([
-        "ffprobe",
-        "-v", "error",
+if not options:
+    raise RuntimeError("No suitable MP4 available")
+
+best = max(
+    options,
+    key=lambda item: (
+        int(item.get("height") or 0),
+        int(item.get("bitrate") or 0)
+    )
+)
+
+print("WIDTH:", best.get("width"))
+print("HEIGHT:", best.get("height"))
+print("SIZE:", best.get("size"))
+
+target = ROOT / "test_footage.mp4"
+temporary = ROOT / "test_footage.part"
+
+try:
+    with requests.get(
+        best["src"],
+        stream=True,
+        timeout=(20, 120),
+        allow_redirects=False
+    ) as video:
+
+        print("DOWNLOAD STATUS:", video.status_code)
+
+        if video.status_code != 200:
+            raise RuntimeError("Download rejected")
+
+        total = 0
+
+        with temporary.open("wb") as file:
+            for chunk in video.iter_content(1048576):
+                if not chunk:
+                    continue
+
+                total += len(chunk)
+
+                if total > MAX_BYTES:
+                    raise RuntimeError("Size limit exceeded")
+
+                file.write(chunk)
+
+    check = subprocess.run([
+        "ffprobe", "-v", "error",
         "-select_streams", "v:0",
         "-show_entries", "stream=codec_name",
         "-of", "csv=p=0",
-        str(path)
+        str(temporary)
     ], capture_output=True, text=True)
 
-    return (
-        result.returncode == 0
-        and bool(result.stdout.strip())
-    )
+    if check.returncode != 0 or not check.stdout.strip():
+        raise RuntimeError("Invalid video")
 
-def trusted_url(url):
-    parsed = urlparse(url)
-    host = parsed.hostname or ""
+    temporary.replace(target)
 
-    return (
-        parsed.scheme == "https"
-        and (
-            host == "dvidshub.net"
-            or host.endswith(".dvidshub.net")
-        )
-    )
+finally:
+    temporary.unlink(missing_ok=True)
 
-def download(url, target):
-
-    if not trusted_url(url):
-        raise RuntimeError("Unapproved download host")
-
-    temporary = target.with_suffix(".part")
-
-    try:
-        with requests.get(
-            url,
-            stream=True,
-            timeout=(20, 120),
-            allow_redirects=False
-        ) as response:
-
-            if response.status_code != 200:
-                raise RuntimeError(
-                    f"Download HTTP {response.status_code}"
-                )
-
-            size = 0
-
-            with temporary.open("wb") as file:
-                for chunk in response.iter_content(
-                    chunk_size=1024 * 1024
-                ):
-                    if not chunk:
-                        continue
-
-                    size += len(chunk)
-
-                    if size > MAX_BYTES:
-                        raise RuntimeError(
-                            "Video exceeds size limit"
-                        )
-
-                    file.write(chunk)
-
-        if not verify_video(temporary):
-            raise RuntimeError("Invalid video file")
-
-        temporary.replace(target)
-
-    finally:
-        temporary.unlink(missing_ok=True)
-
-print("AIRPORT CRIME FILES")
-print("DOWNLOADER:", VERSION)
-
-if not SOURCE.exists():
-    raise RuntimeError("Footage report missing")
-
-footage = load(SOURCE)
-
-videos = {
-    str(item["id"]): item
-    for item in footage["videos"]
+report = {
+    "version": VERSION,
+    "asset_id": ASSET_ID,
+    "title": asset.get("title"),
+    "source": asset.get("url"),
+    "credit": asset.get("credit"),
+    "width": best.get("width"),
+    "height": best.get("height"),
+    "download_verified": True,
+    "illustrative_only": True,
+    "approved_for_publish": False
 }
 
-print("AVAILABLE VIDEOS:", len(videos))
-
-if not REVIEW.exists():
-
-    save(
-        ROOT / "footage_review_required.json",
-        {
-            "status": "manual_review_required",
-            "total_candidates": len(videos),
-            "approved_for_publish": False,
-            "videos": list(videos.values())
-        }
-    )
-
-    raise RuntimeError(
-        "Manual footage approval required"
-    )
-
-review = load(REVIEW)
-
-approved = []
-seen = set()
-
-for item in review["clips"]:
-
-    scene = int(item["scene"])
-    asset_id = str(item["id"])
-
-    if scene not in range(1, 11):
-        raise RuntimeError("Invalid scene number")
-
-    if scene in seen:
-        raise RuntimeError("Duplicate scene")
-
-    if asset_id not in videos:
-        raise RuntimeError("Unknown footage ID")
-
-    if item.get("license_verified") is not True:
-        raise RuntimeError("License not verified")
-
-    if item.get("approved_for_publish") is not True:
-        raise RuntimeError("Footage not approved")
-
-    if not item.get("license"):
-        raise RuntimeError("License details missing")
-
-    if not item.get("download_url"):
-        raise RuntimeError("Download URL missing")
-
-    source = videos[asset_id]
-
-    target = CLIPS / f"scene_{scene:02d}.mp4"
-
-    print("DOWNLOADING SCENE:", scene)
-
-    download(item["download_url"], target)
-
-    approved.append({
-        "scene": scene,
-        "id": asset_id,
-        "file": target.name,
-        "url": source.get("url"),
-        "credit": item.get("credit") or source.get("credit"),
-        "license": item["license"],
-        "license_verified": True,
-        "approved_for_publish": True
-    })
-
-    seen.add(scene)
-
-    print("VERIFIED SCENE:", scene)
-
-if seen != set(range(1, 11)):
-    raise RuntimeError("Ten approved scenes required")
-
-approved.sort(key=lambda item: item["scene"])
-
-save(
-    CLIPS / "approved.json",
-    {
-        "version": VERSION,
-        "clips": approved,
-        "episode_approved_for_publish": False
-    }
+(ROOT / "download_test.json").write_text(
+    json.dumps(report, indent=2),
+    encoding="utf-8"
 )
 
-print("SUCCESS: ALL 10 CLIPS READY")
-print("EDITOR INPUT PREPARED")
+print("SUCCESS: VIDEO DOWNLOADED")
+print("VIDEO VERIFIED")
+print("MANUAL REVIEW REQUIRED")
 print("AUTOMATIC PUBLISHING DISABLED")
