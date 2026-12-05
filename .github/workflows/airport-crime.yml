@@ -49,6 +49,11 @@ jobs:
       - name: Generate professional documentary voice
         run: python airport_voice.py
 
+      - name: Search documentary footage
+        env:
+          DVIDS_API_KEY: ${{ secrets.DVIDS_API_KEY }}
+        run: python airport_footage.py
+
       - name: Save documentary production
         if: always()
         uses: actions/upload-artifact@v4
